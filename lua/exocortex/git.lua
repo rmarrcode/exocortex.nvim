@@ -181,7 +181,9 @@ function M.worktree_remove_async(root, dir, on_done)
 end
 
 local OVERLAY_COPY_CHUNK = 200
+local OVERLAY_COPY_ARG_BYTES = 64 * 1024
 local OVERLAY_MAX_FILE_BYTES = 256 * 1024
+local OVERLAY_MAX_PDF_BYTES = 25 * 1024 * 1024
 local OVERLAY_SUMMARY_NAME = "EXOCORTEX_IGNORED_INDEX.txt"
 local OVERLAY_SUMMARY_SAMPLE = 32
 
@@ -267,6 +269,10 @@ end
 local function path_ext(path)
   local ext = path:match("%.[^./]+$")
   return ext and ext:lower() or nil
+end
+
+local function is_pdf(path)
+  return path_ext(path) == ".pdf"
 end
 
 local function is_probably_text(path)
@@ -366,9 +372,17 @@ local function copy_ignored_chunk(root, dest, files, index, on_done)
 
   local args = { "cp", "-a", "--parents", "-t", dest, "--" }
   local copied = 0
+  local arg_bytes = #table.concat(args, "") + #dest
 
   while index <= #files and copied < OVERLAY_COPY_CHUNK do
-    table.insert(args, files[index])
+    local path = files[index]
+    local next_bytes = arg_bytes + #path + 1
+    if copied > 0 and next_bytes > OVERLAY_COPY_ARG_BYTES then
+      break
+    end
+
+    table.insert(args, path)
+    arg_bytes = next_bytes
     index = index + 1
     copied = copied + 1
   end
@@ -414,6 +428,12 @@ function M.copy_ignored_files_async(root, dest, on_done)
 
       if not stat or stat.type ~= "file" then
         add_summary(summary_by_dir, path, "unreadable")
+      elseif is_pdf(path) then
+        if stat.size > OVERLAY_MAX_PDF_BYTES then
+          add_summary(summary_by_dir, path, "large-pdf")
+        else
+          table.insert(copy_files, path)
+        end
       elseif stat.size > OVERLAY_MAX_FILE_BYTES then
         add_summary(summary_by_dir, path, "large")
       elseif not is_probably_text(path) then

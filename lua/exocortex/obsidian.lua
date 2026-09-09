@@ -49,7 +49,24 @@ local function is_chat(node)
   return node and node.kind ~= "src"
 end
 
-local function build_markdown(node)
+local function children_of(node_id, nodes)
+  local kids = {}
+  nodes = nodes or state.nodes
+
+  for _, candidate in pairs(nodes) do
+    if candidate.parent == node_id and is_chat(candidate) then
+      kids[#kids + 1] = candidate
+    end
+  end
+
+  table.sort(kids, function(a, b)
+    return (a.created or 0) < (b.created or 0)
+  end)
+
+  return kids
+end
+
+local function build_markdown(node, nodes)
   local session = node.session_id or state.current_session or "default"
   local lines = {}
   local function add(s) lines[#lines + 1] = s end
@@ -66,18 +83,14 @@ local function build_markdown(node)
   add("# " .. display_label(node))
   add("")
 
-  local parent = node.parent and state.nodes[node.parent]
+  nodes = nodes or state.nodes
+  local parent = node.parent and nodes[node.parent]
   if is_chat(parent) then
     add("**Parent:** " .. link(parent))
     add("")
   end
 
-  local kids = {}
-  for _, kid in ipairs(state.children(node.id)) do
-    if is_chat(kid) then
-      kids[#kids + 1] = kid
-    end
-  end
+  local kids = children_of(node.id, nodes)
   if #kids > 0 then
     add("**Children:**")
     for _, kid in ipairs(kids) do
@@ -98,31 +111,95 @@ local function build_markdown(node)
   return lines
 end
 
-function M.save_node(node)
+local function write_node(node, nodes)
   if not is_chat(node) then
-    return
+    return true
   end
 
   local dir = M.obsidian_dir()
   if not dir then
-    return
+    return true
   end
 
-  vim.fn.mkdir(dir, "p")
-  vim.fn.writefile(build_markdown(node), dir .. "/" .. note_key(node) .. ".md")
+  local mkdir_call_ok, mkdir_ok = pcall(vim.fn.mkdir, dir, "p")
+  if not mkdir_call_ok then
+    return false, tostring(mkdir_ok)
+  end
+  if mkdir_ok == 0 and vim.fn.isdirectory(dir) == 0 then
+    return false, "could not create Obsidian directory: " .. dir
+  end
+
+  local path = dir .. "/" .. note_key(node) .. ".md"
+  local ok, err = pcall(vim.fn.writefile, build_markdown(node, nodes), path)
+  if not ok then
+    return false, tostring(err)
+  end
+
+  return true
+end
+
+function M.save_node(node)
+  return write_node(node, state.nodes)
 end
 
 function M.on_done(node)
   if not M.obsidian_dir() then
-    return
+    return true
   end
 
-  M.save_node(node)
+  local ok, err = M.save_node(node)
+  if not ok then
+    return nil, err
+  end
 
   local parent = node.parent and state.nodes[node.parent]
   if is_chat(parent) then
-    M.save_node(parent)
+    ok, err = M.save_node(parent)
+    if not ok then
+      return nil, err
+    end
   end
+
+  return true
+end
+
+local function data_root()
+  return vim.fn.stdpath("data") .. "/exocortex"
+end
+
+function M.backfill()
+  local dir = M.obsidian_dir()
+  if not dir then
+    return nil, "OBSIDIAN_DIR is empty"
+  end
+
+  local files = vim.fn.globpath(data_root(), "**/*.json", false, true)
+  table.sort(files)
+
+  local written = 0
+  for _, file in ipairs(files) do
+    if not file:match("_sessions%.json$") then
+      local fh = io.open(file, "r")
+      local raw = fh and fh:read("*a") or nil
+      if fh then fh:close() end
+
+      local ok, data = pcall(vim.json.decode, raw or "")
+      local nodes = ok and type(data) == "table" and type(data.nodes) == "table" and data.nodes or nil
+      if nodes then
+        for _, node in pairs(nodes) do
+          if is_chat(node) then
+            local write_ok, err = write_node(node, nodes)
+            if not write_ok then
+              return nil, err
+            end
+            written = written + 1
+          end
+        end
+      end
+    end
+  end
+
+  return written
 end
 
 local function parse_frontmatter(lines)

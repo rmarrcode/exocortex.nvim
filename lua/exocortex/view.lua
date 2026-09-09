@@ -1,5 +1,4 @@
--- Node detail float with a grow-from-card transition. The float starts at the
--- card's screen rect and animates to a centered reading pane.
+-- Node detail float shown as a stable centered reading pane.
 
 local config_loader = require("exocortex.config_loader")
 local keymaps = require("exocortex.keymaps")
@@ -20,10 +19,6 @@ local function mode_label(intent)
   elseif intent == "agent" then
     return "agent mode"
   end
-end
-
-local function smoothstep(t)
-  return t * t * (3 - 2 * t)
 end
 
 local MAX_CHANGED_FILES = 25
@@ -48,52 +43,7 @@ local function changed_files_preview(files)
   return lines
 end
 
-local function animate(win, from, to, duration_ms)
-  local steps = 8
-  local step = 0
-  local timer = vim.uv.new_timer()
-  local closed = false
-
-  local function close_timer()
-    if closed then
-      return
-    end
-
-    closed = true
-    pcall(function()
-      timer:stop()
-    end)
-    pcall(function()
-      if not timer:is_closing() then
-        timer:close()
-      end
-    end)
-  end
-
-  timer:start(0, math.max(1, math.floor(duration_ms / steps)), vim.schedule_wrap(function()
-    if closed then
-      return
-    end
-    step = step + 1
-    local t = smoothstep(step / steps)
-
-    if vim.api.nvim_win_is_valid(win) then
-      vim.api.nvim_win_set_config(win, {
-        relative = "editor",
-        row = math.floor(from.row + (to.row - from.row) * t + 0.5),
-        col = math.floor(from.col + (to.col - from.col) * t + 0.5),
-        width = math.max(8, math.floor(from.width + (to.width - from.width) * t + 0.5)),
-        height = math.max(2, math.floor(from.height + (to.height - from.height) * t + 0.5)),
-      })
-    end
-
-    if step >= steps then
-      close_timer()
-    end
-  end))
-end
-
-function M.open(node, from_rect, root_dir)
+function M.open(node, _from_rect, root_dir)
   local lines = { "# " .. (node.prompt or ""):gsub("\n", " "), "" }
 
   local agent = state.format_agent(node.agent, node.model)
@@ -131,8 +81,6 @@ function M.open(node, from_rect, root_dir)
   final.row = math.max(0, math.floor((vim.o.lines - final.height) / 2) - 1)
   final.col = math.floor((vim.o.columns - final.width) / 2)
 
-  local start = from_rect or final
-
   local keys = config_loader.keys("node_view")
   local footer = node.snapshot
     and string.format("  %s read  %s review diffs  %s diffview  %s close  ", first_key(keys.read), first_key(keys.review_diffs), first_key(keys.diffview), first_key(keys.close))
@@ -140,10 +88,10 @@ function M.open(node, from_rect, root_dir)
 
   local win = vim.api.nvim_open_win(buf, true, {
     relative = "editor",
-    row = start.row,
-    col = start.col,
-    width = math.max(8, start.width),
-    height = math.max(2, start.height),
+    row = final.row,
+    col = final.col,
+    width = final.width,
+    height = final.height,
     style = "minimal",
     border = "rounded",
     title = " node " .. (node.id or "?") .. " ",
@@ -208,10 +156,6 @@ function M.open(node, from_rect, root_dir)
       close()
       vim.cmd(string.format("DiffviewOpen %s..%s", node.base, node.snapshot))
     end, { buffer = buf, silent = true, nowait = true, desc = "Open in Diffview" })
-  end
-
-  if from_rect then
-    animate(win, start, final, 120)
   end
 
   return win

@@ -8,7 +8,10 @@ return {
     model = nil,
     context_chars = 4000,
     terminal_lines = 50,
-    copy_ignored_files = true,
+    copy_ignored_files = false,
+    pdf_extract = true,
+    pdf_extract_max_bytes = 25 * 1024 * 1024,
+    pdf_extract_max_chars = 750000,
   },
   keys = {
     editor = {

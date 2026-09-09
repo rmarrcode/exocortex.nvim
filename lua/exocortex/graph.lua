@@ -14,7 +14,7 @@ local BASE_CARD_W = 36
 local CARD_H = 4
 local BASE_HGAP = 6
 local BASE_VGAP = 1
-local SESSION_SIDEBAR_W = 28
+local SESSION_SIDEBAR_W = 36
 local USAGE_WIDGET_H = 4
 
 local function card_w()
@@ -71,6 +71,10 @@ local spin_frame = 1
 local spin_timer = nil
 local flash_seq = 0
 local update_usage_widget
+local ensure_session_sidebar
+local graph_win
+local set_session_keymaps
+local layout_autocmds_installed = false
 
 M.unread = {} -- node id -> true when finished but not yet viewed
 
@@ -477,8 +481,6 @@ local function card_extmarks(id, rect)
   end
 end
 
-local ensure_session_sidebar
-
 function M.render()
   if not (M.buf and vim.api.nvim_buf_is_valid(M.buf)) then
     return
@@ -550,7 +552,7 @@ end
 -- Selection and navigation
 -- ---------------------------------------------------------------------------
 
-local function graph_win()
+graph_win = function()
   if M.graph_win and vim.api.nvim_win_is_valid(M.graph_win) then
     return M.graph_win
   end
@@ -560,6 +562,37 @@ local function graph_win()
     M.graph_win = win
     return win
   end
+end
+
+function M.ensure_ai_layout()
+  if not (M.buf and vim.api.nvim_buf_is_valid(M.buf) and graph_win()) then
+    return
+  end
+
+  ensure_session_sidebar()
+  render_sessions()
+  if M.session_buf and vim.api.nvim_buf_is_valid(M.session_buf) and set_session_keymaps then
+    set_session_keymaps(M.session_buf)
+  end
+end
+
+local function schedule_ai_layout_repair()
+  vim.schedule(function()
+    pcall(M.ensure_ai_layout)
+  end)
+end
+
+local function install_ai_layout_autocmds()
+  if layout_autocmds_installed then
+    return
+  end
+
+  layout_autocmds_installed = true
+  local group = vim.api.nvim_create_augroup("ExocortexGraphLayout", { clear = true })
+  vim.api.nvim_create_autocmd({ "WinClosed", "WinEnter", "BufWinEnter", "VimResized" }, {
+    group = group,
+    callback = schedule_ai_layout_repair,
+  })
 end
 
 local function cursor_to(id)
@@ -1128,6 +1161,13 @@ local function set_keymaps(buf)
   end
 
   local keys = config_loader.keys("graph")
+  local keep_layout = function()
+    M.ensure_ai_layout()
+    local win = graph_win()
+    if win then
+      vim.api.nvim_set_current_win(win)
+    end
+  end
 
   map(keys.parent, function() M.move("left") end, "Parent node")
   map(keys.child, function() M.move("right") end, "Child node")
@@ -1158,14 +1198,21 @@ local function set_keymaps(buf)
   map(keys.help, show_help, "Help")
   map(keys.return_to_code, function() M.return_to_code() end, "Return to code")
   map(keys.close, close_graph_tab, "Close graph")
+  map({ "<C-w>o", "<C-w><C-o>", "<C-w>|", "<C-w>_" }, keep_layout, "Keep sessions visible")
 end
 
-local function set_session_keymaps(buf)
+set_session_keymaps = function(buf)
   local function map(lhs, fn, desc)
     keymaps.set("n", lhs, fn, { buffer = buf, silent = true, nowait = true, desc = desc })
   end
 
   local keys = config_loader.keys("sessions")
+  local keep_layout = function()
+    M.ensure_ai_layout()
+    if M.session_win and vim.api.nvim_win_is_valid(M.session_win) then
+      vim.api.nvim_set_current_win(M.session_win)
+    end
+  end
 
   local function session_under_cursor()
     local line = vim.api.nvim_win_get_cursor(0)[1]
@@ -1194,10 +1241,12 @@ local function set_session_keymaps(buf)
   map(keys.help, show_help, "Help")
   map(keys.close, close_graph_tab, "Close graph")
   map(keys.return_to_code, function() M.return_to_code() end, "Return to code")
+  map({ "<C-w>o", "<C-w><C-o>", "<C-w>|", "<C-w>_" }, keep_layout, "Keep sessions visible")
 end
 
 function M.open()
   M.remember_return_location()
+  install_ai_layout_autocmds()
 
   local existing_win = M.buf and vim.api.nvim_buf_is_valid(M.buf) and vim.fn.bufwinid(M.buf) or -1
 
@@ -1268,6 +1317,7 @@ function M.restore_win(win)
     return
   end
 
+  install_ai_layout_autocmds()
   M.graph_win = win
   vim.api.nvim_win_set_buf(win, M.buf)
   vim.wo[win].wrap = false

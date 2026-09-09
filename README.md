@@ -30,7 +30,7 @@ To open the Copilot settings screen from terminal mode, use operation `keys.edit
 
 The AI graph view shows Exocortex sessions in the left sidebar and proposal nodes in the main graph. Nodes are git-backed proposal snapshots. Real files change only through diff review accepts or direct edits in the right review pane.
 
-By default, gitignored files are selectively mirrored into each temporary proposal worktree for read-only context. Small text-like files such as `mlruns/meta.yaml` are copied directly, while large or binary ignored directories get visible `EXOCORTEX_IGNORED_INDEX.txt` summaries instead of full copies; set `exocortex.copy_ignored_files = false` to skip that overlay.
+By default, gitignored files are not mirrored into temporary proposal worktrees. Set `exocortex.copy_ignored_files = true` to selectively overlay small text-like ignored files as read-only context; large or binary ignored directories get visible `EXOCORTEX_IGNORED_INDEX.txt` summaries instead of full copies.
 
 The `obsidian` session is always present. It is read-only, cannot be deleted, and is built from notes in `OBSIDIAN_DIR`. Its graph uses narrower card spacing so more nodes fit on screen.
 
@@ -55,6 +55,8 @@ To prompt from the selected node, use operation `keys.graph.prompt_branch`. It i
 To prompt from a fresh root, use operation `keys.graph.prompt_root`. It is currently set to `P`.
 
 Inside the prompt editor, submit with `<C-d>` when you want the agent to produce reviewable diffs. Submit with `<C-r>` when you want a read-only Markdown response meant to be read. Submit with `<C-a>` for agent mode, which runs commands in the proposal worktree and should report what it ran without creating throwaway scripts. Agent mode may execute external tool or virtualenv paths when needed, but source/config edits should stay inside the proposal worktree.
+
+PDFs are converted to readable text sidecars before agent runs. For `paper.pdf`, the agent can inspect `paper.pdf.txt`; `EXOCORTEX_PDF_INDEX.txt` lists generated sidecars and extraction failures. Opening a `*.pdf` in Neovim also shows extracted text. Extraction uses `pdftotext`, `mutool`, installed Python PDF libraries, or `uvx` with `pypdf` when available.
 
 To choose the session agent, use operation `keys.graph.choose_agent`. It is currently set to `a`.
 

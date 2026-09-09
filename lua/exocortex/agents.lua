@@ -149,6 +149,18 @@ local function format_run_error(name, code, stdout, stderr)
   return string.format("%s exited with %d: %s", name, code, detail)
 end
 
+local function command_spec(args, stdin)
+  return { args = args, stdin = stdin }
+end
+
+local function normalize_command_spec(spec)
+  if type(spec) == "table" and type(spec.args) == "table" then
+    return spec.args, spec.stdin
+  end
+
+  return spec, nil
+end
+
 M.adapters = {
   claude = {
     exe = "claude",
@@ -165,8 +177,9 @@ M.adapters = {
         table.insert(args, model)
       end
       table.insert(args, "-p")
-      table.insert(args, prompt)
-      return args
+      table.insert(args, "--input-format")
+      table.insert(args, "text")
+      return command_spec(args, prompt)
     end,
     parse = function(stdout)
       local texts = {}
@@ -213,8 +226,8 @@ M.adapters = {
       end
       -- Codex exec does not accept a reasoning-effort flag; session UIs may
       -- still encode one, but we deliberately ignore it here.
-      table.insert(args, prompt)
-      return args
+      table.insert(args, "-")
+      return command_spec(args, prompt)
     end,
     parse = function(stdout)
       local last
@@ -318,7 +331,8 @@ function M.run(name, model, prompt, cwd, on_done)
     return
   end
 
-  vim.system(adapter.cmd(prompt, model), { text = true, cwd = cwd, env = adapter.env }, function(result)
+  local args, stdin = normalize_command_spec(adapter.cmd(prompt, model))
+  vim.system(args, { text = true, cwd = cwd, env = adapter.env, stdin = stdin }, function(result)
     vim.schedule(function()
       if result.code ~= 0 then
         local err = format_run_error(name, result.code, result.stdout or "", result.stderr or "")

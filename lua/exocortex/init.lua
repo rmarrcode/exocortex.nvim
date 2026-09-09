@@ -11,6 +11,7 @@ local view = require("exocortex.view")
 local review = require("exocortex.review")
 local copilot = require("exocortex.copilot")
 local obsidian = require("exocortex.obsidian")
+local pdf = require("exocortex.pdf")
 local config_loader = require("exocortex.config_loader")
 local keymaps = require("exocortex.keymaps")
 
@@ -22,7 +23,10 @@ M.config = vim.tbl_deep_extend("force", {
   copilot_model = nil,
   context_chars = 4000,
   terminal_lines = 50,
-  copy_ignored_files = true,
+  copy_ignored_files = false,
+  pdf_extract = true,
+  pdf_extract_max_bytes = 25 * 1024 * 1024,
+  pdf_extract_max_chars = 750000,
 }, config_loader.load().exocortex or {})
 
 local function get_terminal_label(buf)
@@ -133,7 +137,7 @@ local function normalize_prompt_intent(intent)
   return PROMPT_INTENT_DIFF
 end
 
-local function build_prompt(parent_id, prompt, proposal_root, intent)
+local function build_prompt(parent_id, prompt, proposal_root, intent, pdf_context)
   intent = normalize_prompt_intent(intent)
 
   local parts = {
@@ -169,6 +173,13 @@ local function build_prompt(parent_id, prompt, proposal_root, intent)
   if M.config.copy_ignored_files ~= false then
     table.insert(parts, "Gitignored files from the live checkout are selectively overlaid into this worktree before you run: small text-like files are copied at their normal relative paths, while large or binary ignored directories may instead contain `EXOCORTEX_IGNORED_INDEX.txt` summary files.")
     table.insert(parts, "Treat copied gitignored files and generated ignored-directory summaries as read-only reference material unless the user explicitly asks to modify them; ignored-file edits are not part of proposal review.")
+  end
+
+  if M.config.pdf_extract ~= false then
+    table.insert(parts, "When PDF files are present, they are made readable through generated text sidecars. For `name.pdf`, inspect `name.pdf.txt`; if `EXOCORTEX_PDF_INDEX.txt` exists, it lists generated sidecars and extraction failures.")
+    if pdf_context and pdf_context.pdfs and pdf_context.pdfs > 0 then
+      table.insert(parts, string.format("PDF extraction found %d PDF file(s) and generated %d sidecar text file(s).", pdf_context.pdfs, #(pdf_context.sidecars or {})))
+    end
   end
 
   if parent_id then
@@ -230,7 +241,13 @@ local function mark_node_done(node)
   save_node(node)
   render_if_current(node)
   if graph.refresh_status_bar then graph.refresh_status_bar() end
-  pcall(obsidian.on_done, node)
+  local call_ok, save_ok, obsidian_err = pcall(obsidian.on_done, node)
+  if not call_ok then
+    obsidian_err = tostring(save_ok)
+  end
+  if not call_ok or not save_ok then
+    vim.notify("exocortex: Obsidian save failed: " .. tostring(obsidian_err), vim.log.levels.WARN)
+  end
 
   if graph.flash_code_win then
     graph.flash_code_win("exocortex: " .. node.id .. session_suffix(node) .. " done")
@@ -390,12 +407,14 @@ function M.run_prompt(parent_id, prompt, opts)
         return
       end
 
+      local pdf_context = { generated_files = {} }
+
       local function run_agent_in_worktree()
         node.stat = intent == PROMPT_INTENT_READ and "running for read response" or "running"
         save_node(node)
         render_if_current(node)
 
-        agents.run(agent, model, build_prompt(parent_id, prompt, worktree, intent), worktree, function(response, agent_err)
+        agents.run(agent, model, build_prompt(parent_id, prompt, worktree, intent, pdf_context), worktree, function(response, agent_err)
           if agent_err then
             git.worktree_remove_async(root, worktree)
             fail_node(node, agent_err)
@@ -416,6 +435,7 @@ function M.run_prompt(parent_id, prompt, opts)
           node.stat = "saving snapshot"
           save_node(node)
           render_if_current(node)
+          pdf.cleanup(pdf_context.generated_files)
 
           git.snapshot_async(worktree, base, function(sha, snap_err)
             git.worktree_remove_async(root, worktree)
@@ -430,8 +450,33 @@ function M.run_prompt(parent_id, prompt, opts)
         end)
       end
 
+      local function extract_pdfs_then_run()
+        if M.config.pdf_extract == false then
+          run_agent_in_worktree()
+          return
+        end
+
+        node.stat = "extracting PDF text"
+        save_node(node)
+        render_if_current(node)
+
+        pdf.extract_tree_async(worktree, {
+          max_bytes = M.config.pdf_extract_max_bytes,
+          max_chars = M.config.pdf_extract_max_chars,
+        }, function(result, pdf_err)
+          if result then
+            pdf_context = result
+          elseif pdf_err then
+            pdf_context = { pdfs = 0, sidecars = {}, errors = { { path = "?", error = pdf_err } }, generated_files = {} }
+            vim.notify("exocortex: PDF extraction failed: " .. pdf_err, vim.log.levels.WARN)
+          end
+
+          run_agent_in_worktree()
+        end)
+      end
+
       if M.config.copy_ignored_files == false then
-        run_agent_in_worktree()
+        extract_pdfs_then_run()
         return
       end
 
@@ -446,7 +491,7 @@ function M.run_prompt(parent_id, prompt, opts)
           return
         end
 
-        run_agent_in_worktree()
+        extract_pdfs_then_run()
       end)
     end)
   end
@@ -495,6 +540,12 @@ local AGENT_MODELS = {
     { id = "gpt-5.6-sol",   label = "gpt-5.6-sol (default)  Flagship model for complex reasoning and coding" },
     { id = "gpt-5.6-terra", label = "gpt-5.6-terra          Balances intelligence and cost" },
     { id = "gpt-5.6-luna",  label = "gpt-5.6-luna           Cost-sensitive, high-volume workloads" },
+    { id = "gpt-5.5-sol",   label = "gpt-5.5-sol            Previous flagship model for complex reasoning and coding" },
+    { id = "gpt-5.5-terra", label = "gpt-5.5-terra          Previous balanced model" },
+    { id = "gpt-5.5-luna",  label = "gpt-5.5-luna           Previous cost-sensitive model" },
+    { id = "gpt-5.4-sol",   label = "gpt-5.4-sol            Older flagship model for complex reasoning and coding" },
+    { id = "gpt-5.4-terra", label = "gpt-5.4-terra          Older balanced model" },
+    { id = "gpt-5.4-luna",  label = "gpt-5.4-luna           Older cost-sensitive model" },
   },
   antigravity = {
     { id = "gpt-5.6-sol",   label = "gpt-5.6-sol (default)  Flagship model for complex reasoning and coding" },
@@ -1259,6 +1310,17 @@ function M.setup(opts)
     end,
   })
 
+  vim.api.nvim_create_autocmd("BufReadCmd", {
+    group = augroup,
+    pattern = "*.pdf",
+    callback = function(args)
+      pdf.read_into_buffer(args.buf, vim.fn.fnamemodify(args.file, ":p"), {
+        max_bytes = M.config.pdf_extract_max_bytes,
+        max_chars = M.config.pdf_extract_max_chars,
+      })
+    end,
+  })
+
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == "terminal" then
       set_terminal_keymaps(buf)
@@ -1268,6 +1330,27 @@ function M.setup(opts)
   end
 
   vim.api.nvim_create_user_command("Exocortex", M.open, { desc = "Open the exocortex agent graph" })
+  vim.api.nvim_create_user_command("ExocortexObsidianBackfill", function()
+    local written, err = obsidian.backfill()
+    if not written then
+      vim.notify("exocortex: Obsidian backfill failed: " .. (err or "?"), vim.log.levels.ERROR)
+      return
+    end
+
+    vim.notify("exocortex: wrote " .. written .. " Obsidian notes", vim.log.levels.INFO)
+  end, { desc = "Write saved Exocortex chats to Obsidian" })
+  vim.api.nvim_create_user_command("PdfRead", function(opts)
+    local path = opts.args ~= "" and opts.args or vim.api.nvim_buf_get_name(0)
+    if path == "" then
+      vim.notify("PdfRead: provide a PDF path", vim.log.levels.WARN)
+      return
+    end
+    vim.cmd.edit(vim.fn.fnameescape(vim.fn.fnamemodify(path, ":p")))
+  end, {
+    nargs = "?",
+    complete = "file",
+    desc = "Open a PDF as extracted text",
+  })
 
   keymaps.set({ "n", "t" }, config_loader.keys("editor").move_window_left, bring_window_left, { silent = true, nowait = true, desc = "Move window left" })
 end

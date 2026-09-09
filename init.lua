@@ -13,6 +13,8 @@ if vim.env.SSH_TTY or vim.env.SSH_CONNECTION then
     ["*"] = { { "" }, "v" },
   }
 
+  vim.opt.clipboard = "unnamedplus"
+
   local function copy_with_osc52(reg)
     local copy = osc52.copy(reg)
     return function(lines, regtype)
@@ -38,6 +40,14 @@ if vim.env.SSH_TTY or vim.env.SSH_CONNECTION then
       ["*"] = paste_from_cache("*"),
     },
   }
+
+  function _G.SshOsc52Copy(lines, reg)
+    if type(lines) ~= "table" or #lines == 0 then
+      return
+    end
+
+    osc52.copy(reg == "*" and "*" or "+")(lines)
+  end
 end
 
 -- Notification and command-line message history so errors can be copied.
@@ -229,23 +239,14 @@ lazy.setup({
       })
     end,
   },
-  { "jbyuki/nabla.nvim", ft = { "markdown" } },
   {
     "MeanderingProgrammer/render-markdown.nvim",
     ft = { "markdown" },
-    dependencies = { "nvim-treesitter/nvim-treesitter", "nvim-mini/mini.nvim", "jbyuki/nabla.nvim" },
+    dependencies = { "nvim-treesitter/nvim-treesitter", "nvim-mini/mini.nvim" },
     config = function()
       require("render-markdown").setup({
         latex = { enabled = false },
         win_options = { conceallevel = { rendered = 2 } },
-        on = {
-          render = function()
-            require("nabla").enable_virt({ autogen = true })
-          end,
-          clear = function()
-            require("nabla").disable_virt()
-          end,
-        },
       })
     end,
   },
@@ -262,6 +263,34 @@ lazy.setup({
 -- All autocmds live in this group so re-sourcing the config replaces them
 -- instead of stacking duplicates.
 local augroup = vim.api.nvim_create_augroup("user-config", { clear = true })
+
+if _G.SshOsc52Copy then
+  vim.api.nvim_create_autocmd("TextYankPost", {
+    group = augroup,
+    callback = function()
+      local event = vim.v.event
+      if event.operator == "y" and (event.regname == "" or event.regname == "+" or event.regname == "*") then
+        _G.SshOsc52Copy(event.regcontents, event.regname)
+      end
+    end,
+  })
+
+  vim.api.nvim_create_user_command("Osc52Copy", function(opts)
+    local lines
+
+    if opts.range > 0 then
+      lines = vim.api.nvim_buf_get_lines(0, opts.line1 - 1, opts.line2, false)
+    else
+      lines = vim.split(vim.fn.getreg(opts.args ~= "" and opts.args or '"'), "\n", { plain = true })
+    end
+
+    _G.SshOsc52Copy(lines, "+")
+  end, {
+    nargs = "?",
+    range = true,
+    desc = "Copy a range or register to the terminal clipboard using OSC52",
+  })
+end
 
 vim.o.number = true
 vim.o.relativenumber = true
@@ -1256,7 +1285,9 @@ vim.keymap.set("n", "<leader>fh", function() with_editor_window(function() built
 -- LSP
 -- ============================================================================
 
-local function lsp_client_supports(bufnr, method)
+local f12_definition = {}
+
+function f12_definition.client_supports(bufnr, method)
   for _, client in ipairs(vim.lsp.get_clients({ bufnr = bufnr })) do
     if client:supports_method(method) then
       return true
@@ -1266,167 +1297,189 @@ local function lsp_client_supports(bufnr, method)
   return false
 end
 
-local function jump_to_definition()
-  local bufnr = vim.api.nvim_get_current_buf()
-
-  if lsp_client_supports(bufnr, "textDocument/definition") then
-    vim.lsp.buf.definition()
-    return
-  end
-
-  if lsp_client_supports(bufnr, "textDocument/implementation") then
-    vim.lsp.buf.implementation()
-    return
-  end
-
-  vim.notify("No LSP definition provider attached to this buffer", vim.log.levels.WARN)
-end
-
-local f12_reference_cycle = {
-  key = nil,
-  index = 0,
-  locations = {},
-}
-
-local function location_path(location)
-  local uri = location.uri or location.targetUri
-  return uri and vim.uri_to_fname(uri) or ""
-end
-
-local function location_range(location)
-  return location.range or location.targetSelectionRange or location.targetRange or {}
-end
-
-local function location_start(location)
-  local range = location_range(location)
-  return range.start or { line = 0, character = 0 }
-end
-
-local function location_key(location)
-  local start = location_start(location)
-  return table.concat({ location_path(location), start.line or 0, start.character or 0 }, ":")
-end
-
-local function sort_locations(locations)
-  table.sort(locations, function(a, b)
-    local a_path = location_path(a)
-    local b_path = location_path(b)
-
-    if a_path ~= b_path then
-      return a_path < b_path
-    end
-
-    local a_start = location_start(a)
-    local b_start = location_start(b)
-
-    if a_start.line ~= b_start.line then
-      return (a_start.line or 0) < (b_start.line or 0)
-    end
-
-    return (a_start.character or 0) < (b_start.character or 0)
-  end)
-end
-
-local function location_is_after_cursor(location)
-  local cursor = vim.api.nvim_win_get_cursor(0)
-  local cursor_path = vim.api.nvim_buf_get_name(0)
-  local start = location_start(location)
-  local path = location_path(location)
-
-  if path ~= cursor_path then
-    return path > cursor_path
-  end
-
-  if (start.line or 0) ~= cursor[1] - 1 then
-    return (start.line or 0) > cursor[1] - 1
-  end
-
-  return (start.character or 0) > cursor[2]
-end
-
-local function symbol_cycle_key(bufnr)
-  local cursor = vim.api.nvim_win_get_cursor(0)
-  return table.concat({ bufnr, vim.fn.expand("<cword>"), cursor[1] }, ":")
-end
-
-local function collect_reference_locations(bufnr)
-  if not lsp_client_supports(bufnr, "textDocument/references") then
+function f12_definition.normalize_locations(result, client)
+  if not result then
     return {}
   end
 
-  local ok_params, params = pcall(vim.lsp.util.make_position_params)
-  if not ok_params then
-    params = vim.lsp.util.make_position_params(0, "utf-16")
+  if result.uri or result.targetUri then
+    result = { result }
   end
-  params.context = { includeDeclaration = false }
 
-  local responses = vim.lsp.buf_request_sync(bufnr, "textDocument/references", params, 1200)
   local locations = {}
-  local seen = {}
-
-  for client_id, response in pairs(responses or {}) do
-    local client = vim.lsp.get_client_by_id(client_id)
-
-    for _, location in ipairs(response.result or {}) do
-      local key = location_key(location)
-
-      if not seen[key] then
-        seen[key] = true
-        table.insert(locations, {
-          uri = location.uri,
-          range = location.range,
-          targetUri = location.targetUri,
-          targetSelectionRange = location.targetSelectionRange,
-          targetRange = location.targetRange,
-          offset_encoding = client and client.offset_encoding or "utf-16",
-        })
-      end
-    end
+  for _, location in ipairs(result) do
+    table.insert(locations, {
+      uri = location.uri,
+      range = location.range,
+      targetUri = location.targetUri,
+      targetSelectionRange = location.targetSelectionRange,
+      targetRange = location.targetRange,
+      offset_encoding = client and client.offset_encoding or "utf-16",
+    })
   end
 
-  sort_locations(locations)
   return locations
 end
 
--- F12 cycles through usage sites for the symbol under the cursor. If the LSP
--- cannot provide references, it keeps the normal go-to-definition fallback.
-local function cycle_symbol_references_or_definition()
-  local bufnr = vim.api.nvim_get_current_buf()
-  local locations = collect_reference_locations(bufnr)
+function f12_definition.lsp_locations(bufnr, method)
+  if not f12_definition.client_supports(bufnr, method) then
+    return {}
+  end
 
-  if #locations == 0 then
-    f12_reference_cycle = { key = nil, index = 0, locations = {} }
-    jump_to_definition()
+  local ok_params, params = pcall(vim.lsp.util.make_position_params, 0, "utf-16")
+  if not ok_params then
+    params = vim.lsp.util.make_position_params()
+  end
+
+  local responses = vim.lsp.buf_request_sync(bufnr, method, params, 1200)
+  local locations = {}
+
+  for client_id, response in pairs(responses or {}) do
+    local client = vim.lsp.get_client_by_id(client_id)
+    vim.list_extend(locations, f12_definition.normalize_locations(response.result, client))
+  end
+
+  return locations
+end
+
+function f12_definition.word_pattern(word)
+  return word:gsub("([^%w_])", "%%%1")
+end
+
+function f12_definition.buffer_patterns(word)
+  local escaped = f12_definition.word_pattern(word)
+
+  if vim.bo.filetype == "python" then
+    return {
+      "^%s*async%s+def%s+" .. escaped .. "%s*%(",
+      "^%s*def%s+" .. escaped .. "%s*%(",
+      "^%s*class%s+" .. escaped .. "%s*[%(:]",
+      "^%s*" .. escaped .. "%s*=",
+    }
+  end
+
+  return {
+    "^%s*function%s+" .. escaped .. "%s*%(",
+    "^%s*local%s+function%s+" .. escaped .. "%s*%(",
+    "^%s*class%s+" .. escaped .. "%f[%W]",
+    "^%s*const%s+" .. escaped .. "%f[%W]",
+    "^%s*let%s+" .. escaped .. "%f[%W]",
+    "^%s*var%s+" .. escaped .. "%f[%W]",
+    "^%s*" .. escaped .. "%s*=",
+  }
+end
+
+function f12_definition.jump_to_buffer_symbol(bufnr, word)
+  local cursor = vim.api.nvim_win_get_cursor(0)
+
+  for line_number, line in ipairs(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) do
+    if line_number ~= cursor[1] then
+      for _, pattern in ipairs(f12_definition.buffer_patterns(word)) do
+        if line:match(pattern) then
+          vim.api.nvim_win_set_cursor(0, { line_number, 0 })
+          vim.cmd("normal! zz")
+          return true
+        end
+      end
+    end
+  end
+
+  return false
+end
+
+function f12_definition.project_root(file)
+  for _, client in ipairs(vim.lsp.get_clients({ bufnr = 0 })) do
+    local root = client.config and client.config.root_dir
+    if root and root ~= "" then
+      return root
+    end
+  end
+
+  if vim.fs and vim.fs.root then
+    local ok_root, root = pcall(vim.fs.root, file, { "pyproject.toml", "setup.py", "setup.cfg", "package.json", "Cargo.toml", "go.mod", ".git" })
+    if ok_root and root then
+      return root
+    end
+  end
+
+  return vim.fn.fnamemodify(file, ":p:h")
+end
+
+function f12_definition.rg_escape(word)
+  return word:gsub("([^%w_])", [[\%1]])
+end
+
+function f12_definition.rg_patterns(word)
+  local escaped = f12_definition.rg_escape(word)
+
+  if vim.bo.filetype == "python" then
+    return {
+      [[^\s*async\s+def\s+]] .. escaped .. [[\s*\(]],
+      [[^\s*def\s+]] .. escaped .. [[\s*\(]],
+      [[^\s*class\s+]] .. escaped .. [[\b]],
+      [[^\s*]] .. escaped .. [[\s*=]],
+    }
+  end
+
+  return {
+    [[^\s*(local\s+)?function\s+]] .. escaped .. [[\s*\(]],
+    [[^\s*class\s+]] .. escaped .. [[\b]],
+    [[^\s*(const|let|var)\s+]] .. escaped .. [[\b]],
+    [[^\s*]] .. escaped .. [[\s*=]],
+  }
+end
+
+function f12_definition.jump_to_project_symbol(word)
+  if vim.fn.executable("rg") ~= 1 then
+    return false
+  end
+
+  local file = vim.api.nvim_buf_get_name(0)
+  if file == "" then
+    return false
+  end
+
+  for _, pattern in ipairs(f12_definition.rg_patterns(word)) do
+    local results = vim.fn.systemlist({ "rg", "--vimgrep", "--no-heading", "--glob", "!**/.git/**", pattern, f12_definition.project_root(file) })
+    if vim.v.shell_error <= 1 then
+      for _, result in ipairs(results) do
+        local path, line, col = result:match("^(.+):(%d+):(%d+):")
+        if path and vim.fn.filereadable(path) == 1 then
+          vim.cmd.edit(vim.fn.fnameescape(path))
+          vim.api.nvim_win_set_cursor(0, { tonumber(line), math.max(tonumber(col) - 1, 0) })
+          vim.cmd("normal! zz")
+          return true
+        end
+      end
+    end
+  end
+
+  return false
+end
+
+function f12_definition.go()
+  local bufnr = vim.api.nvim_get_current_buf()
+
+  for _, method in ipairs({ "textDocument/definition", "textDocument/implementation" }) do
+    local locations = f12_definition.lsp_locations(bufnr, method)
+    if #locations > 0 then
+      vim.lsp.util.jump_to_location(locations[1], locations[1].offset_encoding or "utf-16", true)
+      return
+    end
+  end
+
+  local word = vim.fn.expand("<cword>")
+  if word ~= "" and (f12_definition.jump_to_buffer_symbol(bufnr, word) or f12_definition.jump_to_project_symbol(word)) then
     return
   end
 
-  local cycle_key = symbol_cycle_key(bufnr)
-
-  if f12_reference_cycle.key ~= cycle_key then
-    f12_reference_cycle = {
-      key = cycle_key,
-      index = 0,
-      locations = locations,
-    }
-
-    for index, location in ipairs(locations) do
-      if location_is_after_cursor(location) then
-        f12_reference_cycle.index = index - 1
-        break
-      end
-    end
-  else
-    f12_reference_cycle.locations = locations
-  end
-
-  f12_reference_cycle.index = (f12_reference_cycle.index % #f12_reference_cycle.locations) + 1
-  local location = f12_reference_cycle.locations[f12_reference_cycle.index]
-  vim.lsp.util.jump_to_location(location, location.offset_encoding or "utf-16", true)
+  vim.notify("No definition or implementation found for " .. (word ~= "" and word or "symbol"), vim.log.levels.WARN)
 end
 
-vim.keymap.set("n", "<F12>", cycle_symbol_references_or_definition, {
+
+vim.keymap.set("n", "<F12>", f12_definition.go, {
   silent = true,
-  desc = "Cycle symbol references",
+  desc = "Go to definition",
 })
 
 vim.api.nvim_create_autocmd("LspAttach", {
@@ -1437,7 +1490,7 @@ vim.api.nvim_create_autocmd("LspAttach", {
     vim.keymap.set("n", "gd", vim.lsp.buf.definition, vim.tbl_extend("force", opts, { desc = "Go to definition" }))
     vim.keymap.set("n", "gr", vim.lsp.buf.references, vim.tbl_extend("force", opts, { desc = "List references" }))
     vim.keymap.set("n", "K", vim.lsp.buf.hover, vim.tbl_extend("force", opts, { desc = "Hover documentation" }))
-    vim.keymap.set("n", "<F12>", cycle_symbol_references_or_definition, vim.tbl_extend("force", opts, { desc = "Cycle symbol references" }))
+    vim.keymap.set("n", "<F12>", f12_definition.go, vim.tbl_extend("force", opts, { desc = "Go to definition" }))
   end,
 })
 
