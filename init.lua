@@ -23,21 +23,51 @@ if vim.env.SSH_TTY or vim.env.SSH_CONNECTION then
     end
   end
 
-  local function paste_from_cache(reg)
+  local function paste_with_osc52_read(reg)
+    local clipboard = reg == "*" and "p" or "c"
+
     return function()
+      local contents = nil
+      local autocmd
+
+      autocmd = vim.api.nvim_create_autocmd("TermResponse", {
+        callback = function(event)
+          local sequence = event.data and event.data.sequence or ""
+          local encoded = sequence:match("\027%]52;%w?;([A-Za-z0-9+/=]*)")
+          if encoded then
+            local ok, decoded = pcall(vim.base64.decode, encoded)
+            if ok then
+              contents = decoded or ""
+            end
+            return true
+          end
+        end,
+      })
+
+      vim.api.nvim_ui_send(string.format("\027]52;%s;?\027\\", clipboard))
+      vim.wait(250, function()
+        return contents ~= nil
+      end)
+
+      pcall(vim.api.nvim_del_autocmd, autocmd)
+
+      if contents ~= nil then
+        clipboard_cache[reg] = { vim.split(contents, "\n", { plain = true }), "v" }
+      end
+
       return vim.deepcopy(clipboard_cache[reg])
     end
   end
 
   vim.g.clipboard = {
-    name = "OSC 52 write-only",
+    name = "OSC 52",
     copy = {
       ["+"] = copy_with_osc52("+"),
       ["*"] = copy_with_osc52("*"),
     },
     paste = {
-      ["+"] = paste_from_cache("+"),
-      ["*"] = paste_from_cache("*"),
+      ["+"] = paste_with_osc52_read("+"),
+      ["*"] = paste_with_osc52_read("*"),
     },
   }
 
@@ -220,7 +250,7 @@ lazy.setup({
     build = ":TSUpdate",
     config = function()
       local ts = require("nvim-treesitter")
-      ts.install({ "bash", "json", "latex", "markdown", "markdown_inline", "yaml" })
+      ts.install({ "bash", "json", "markdown", "markdown_inline", "yaml" })
       pcall(vim.treesitter.language.register, "bash", { "sh", "zsh" })
 
       vim.api.nvim_create_autocmd("FileType", {
@@ -229,7 +259,7 @@ lazy.setup({
         -- files below.  Tree-sitter can make an entire shell buffer look wrong
         -- after an incomplete quote, heredoc, or other real-world shell edge
         -- case.
-        pattern = { "json", "jsonc", "latex", "markdown", "yaml" },
+        pattern = { "json", "jsonc", "markdown", "yaml" },
         callback = function()
           local ok = pcall(vim.treesitter.start)
           if not ok then
@@ -245,7 +275,14 @@ lazy.setup({
     dependencies = { "nvim-treesitter/nvim-treesitter", "nvim-mini/mini.nvim" },
     config = function()
       require("render-markdown").setup({
-        latex = { enabled = false },
+        latex = { enabled = false, inline = false, block = false },
+        custom_handlers = {
+          latex = {
+            parse = function()
+              return {}
+            end,
+          },
+        },
         win_options = { conceallevel = { rendered = 2 } },
       })
     end,
