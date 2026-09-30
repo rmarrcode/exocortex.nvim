@@ -259,6 +259,60 @@ local function make_target_editable(buf)
   vim.api.nvim_set_option_value("readonly", false, { buf = buf })
 end
 
+local function buffer_text_for_write(buf)
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local text = table.concat(lines, "\n")
+
+  if vim.bo[buf].endofline and not vim.bo[buf].binary and (#lines > 1 or lines[1] ~= "") then
+    text = text .. "\n"
+  end
+
+  return text
+end
+
+local function sudo_tee(path, stdin, password)
+  local args = { "sudo", "-n", "tee", path }
+  local input = stdin
+
+  if password then
+    args = { "sudo", "-S", "-p", "", "tee", path }
+    input = password .. "\n" .. stdin
+  end
+
+  return vim.system(args, {
+    text = true,
+    stdin = input,
+  }):wait()
+end
+
+local function sudo_write_buffer(buf)
+  local path = vim.api.nvim_buf_get_name(buf)
+  if path == "" then
+    return false, "buffer has no file name"
+  end
+
+  local text = buffer_text_for_write(buf)
+  local result = sudo_tee(path, text)
+
+  if result.code ~= 0 then
+    local password = vim.fn.inputsecret("sudo password: ")
+    vim.cmd("redraw")
+    if password == "" then
+      local err = result.stderr ~= "" and result.stderr or result.stdout
+      return false, err
+    end
+    result = sudo_tee(path, text, password)
+  end
+
+  if result.code ~= 0 then
+    local err = result.stderr ~= "" and result.stderr or result.stdout
+    return false, err
+  end
+
+  vim.api.nvim_set_option_value("modified", false, { buf = buf })
+  return true
+end
+
 local function save_target()
   local s = M.session
   if not (s and s.right_buf and vim.api.nvim_buf_is_valid(s.right_buf)) then
@@ -266,10 +320,17 @@ local function save_target()
   end
 
   if vim.bo[s.right_buf].modified then
+    make_target_editable(s.right_buf)
     vim.api.nvim_buf_call(s.right_buf, function()
-      local ok, err = pcall(vim.cmd, "silent update")
+      local ok, err = pcall(vim.cmd, "silent update!")
       if not ok then
-        vim.notify("exocortex: failed to save accepted diff: " .. tostring(err), vim.log.levels.ERROR)
+        local sudo_ok, sudo_err = sudo_write_buffer(s.right_buf)
+        if not sudo_ok then
+          vim.notify(
+            "exocortex: failed to save accepted diff: " .. tostring(err) .. "; sudo tee failed: " .. tostring(sudo_err),
+            vim.log.levels.ERROR
+          )
+        end
       end
     end)
   end
@@ -293,6 +354,92 @@ local function text_from_lines(lines)
   return table.concat(lines, "\n")
 end
 
+local function function_marker_name(line)
+  return line:match("^%s*local%s+function%s+([%w_%.:]+)%s*%(")
+    or line:match("^%s*function%s+([%w_%.:]+)%s*%(")
+    or line:match("^%s*def%s+([%w_]+)%s*%(")
+    or line:match("^%s*class%s+([%w_]+)%s*[%(:]")
+    or line:match("^%s*([A-Za-z_][A-Za-z0-9_%.:]*)%s*=%s*function%s*%(")
+end
+
+local function function_markers(lines)
+  local markers = {}
+
+  for i, line in ipairs(lines) do
+    local name = function_marker_name(line)
+    if name then
+      markers[#markers + 1] = { line = i, name = name }
+    end
+  end
+
+  return markers
+end
+
+local function matching_function_markers(old_lines, new_lines)
+  local old_markers = function_markers(old_lines)
+  local new_markers = function_markers(new_lines)
+
+  if #old_markers < 2 or #old_markers ~= #new_markers then
+    return nil
+  end
+
+  for i, marker in ipairs(old_markers) do
+    if marker.name ~= new_markers[i].name then
+      return nil
+    end
+  end
+
+  return old_markers, new_markers
+end
+
+local function append_hunk(hunks, old_start, old_count, new_start, new_count, old_lines, new_lines)
+  hunks[#hunks + 1] = {
+    index = #hunks + 1,
+    old_start = old_start,
+    old_count = old_count,
+    new_start = new_start,
+    new_count = new_count,
+    start0 = old_count > 0 and old_start - 1 or old_start,
+    count = old_count,
+    original = old_lines,
+    proposed = new_lines,
+    status = "proposed",
+  }
+end
+
+local function append_function_sized_hunks(hunks, old_start, old_count, new_start, new_count, left_lines, right_lines)
+  local old_lines = slice(left_lines, old_start, old_count)
+  local new_lines = slice(right_lines, new_start, new_count)
+
+  if old_count == 0 or new_count == 0 then
+    append_hunk(hunks, old_start, old_count, new_start, new_count, old_lines, new_lines)
+    return
+  end
+
+  local old_markers, new_markers = matching_function_markers(old_lines, new_lines)
+  if not old_markers then
+    append_hunk(hunks, old_start, old_count, new_start, new_count, old_lines, new_lines)
+    return
+  end
+
+  for i, marker in ipairs(old_markers) do
+    local old_rel_start = i == 1 and 1 or marker.line
+    local new_rel_start = i == 1 and 1 or new_markers[i].line
+    local next_old = old_markers[i + 1] and old_markers[i + 1].line or (old_count + 1)
+    local next_new = new_markers[i + 1] and new_markers[i + 1].line or (new_count + 1)
+
+    append_hunk(
+      hunks,
+      old_start + old_rel_start - 1,
+      next_old - old_rel_start,
+      new_start + new_rel_start - 1,
+      next_new - new_rel_start,
+      slice(old_lines, old_rel_start, next_old - old_rel_start),
+      slice(new_lines, new_rel_start, next_new - new_rel_start)
+    )
+  end
+end
+
 local function compute_hunks(left_lines, right_lines)
   local ok, diff = pcall(vim.diff, text_from_lines(left_lines), text_from_lines(right_lines), {
     result_type = "indices",
@@ -310,19 +457,7 @@ local function compute_hunks(left_lines, right_lines)
     local old_start, old_count, new_start, new_count = item[1], item[2], item[3], item[4]
 
     if old_count > 0 or new_count > 0 then
-      local start0 = old_count > 0 and old_start - 1 or old_start
-      hunks[#hunks + 1] = {
-        index = #hunks + 1,
-        old_start = old_start,
-        old_count = old_count,
-        new_start = new_start,
-        new_count = new_count,
-        start0 = start0,
-        count = old_count,
-        original = slice(left_lines, old_start, old_count),
-        proposed = slice(right_lines, new_start, new_count),
-        status = "proposed",
-      }
+      append_function_sized_hunks(hunks, old_start, old_count, new_start, new_count, left_lines, right_lines)
     end
   end
 

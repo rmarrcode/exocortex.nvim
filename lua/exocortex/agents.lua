@@ -161,6 +161,26 @@ local function normalize_command_spec(spec)
   return spec, nil
 end
 
+local function normalize_codex_model(model)
+  if not model or model == "" then
+    return nil
+  end
+
+  local model_id = model:match("^([^|]+)")
+  model_id = model_id:gsub("^codex/", "")
+
+  local aliases = {
+    ["gpt-5.5-sol"] = "gpt-5.5",
+    ["gpt-5.5-terra"] = "gpt-5.6-terra",
+    ["gpt-5.5-luna"] = "gpt-5.6-luna",
+    ["gpt-5.4-sol"] = "gpt-5.6-sol",
+    ["gpt-5.4-terra"] = "gpt-5.6-terra",
+    ["gpt-5.4-luna"] = "gpt-5.6-luna",
+  }
+
+  return aliases[model_id] or model_id
+end
+
 M.adapters = {
   claude = {
     exe = "claude",
@@ -209,10 +229,7 @@ M.adapters = {
   codex = {
     exe = "codex",
     cmd = function(prompt, model)
-      local model_id
-      if model and model ~= "" then
-        model_id = model:match("^([^|]+)")
-      end
+      local model_id = normalize_codex_model(model)
       local args = {
         "codex",
         "exec",
