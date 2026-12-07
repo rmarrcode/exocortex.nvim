@@ -524,6 +524,21 @@ local function apply_vscode_dark_highlights()
   vim.api.nvim_set_hl(0, "ExocortexStatusRunning", { fg = "#dcdcaa", bg = colors.tab_inactive, bold = true })
   vim.api.nvim_set_hl(0, "ExocortexStatusDone",    { fg = "#6a9955", bg = colors.tab_inactive })
   vim.api.nvim_set_hl(0, "ExocortexStatusError",   { fg = "#f44747", bg = colors.tab_inactive })
+
+  -- Statusline segments (see ExocortexStatusLine below)
+  local pill = { fg = "#1e1e1e", bold = true }
+  vim.api.nvim_set_hl(0, "StlModeNormal", vim.tbl_extend("force", pill, { bg = colors.accent }))
+  vim.api.nvim_set_hl(0, "StlModeInsert", vim.tbl_extend("force", pill, { bg = colors.green }))
+  vim.api.nvim_set_hl(0, "StlModeVisual", vim.tbl_extend("force", pill, { bg = "#c586c0" }))
+  vim.api.nvim_set_hl(0, "StlModeReplace", vim.tbl_extend("force", pill, { bg = colors.red }))
+  vim.api.nvim_set_hl(0, "StlModeCommand", vim.tbl_extend("force", pill, { bg = "#dcdcaa" }))
+  vim.api.nvim_set_hl(0, "StlModeTerminal", vim.tbl_extend("force", pill, { bg = "#4ec9b0" }))
+  vim.api.nvim_set_hl(0, "StlSection", { fg = colors.fg, bg = colors.gutter })
+  vim.api.nvim_set_hl(0, "StlBranch", { fg = "#c586c0", bg = colors.gutter, bold = true })
+  vim.api.nvim_set_hl(0, "StlDiagError", { fg = colors.red, bg = colors.panel })
+  vim.api.nvim_set_hl(0, "StlDiagWarn", { fg = "#cca700", bg = colors.panel })
+  vim.api.nvim_set_hl(0, "StlDiagInfo", { fg = colors.accent, bg = colors.panel })
+  vim.api.nvim_set_hl(0, "StlDiagHint", { fg = "#4ec9b0", bg = colors.panel })
 end
 
 apply_vscode_dark_highlights()
@@ -531,6 +546,153 @@ apply_vscode_dark_highlights()
 vim.api.nvim_create_autocmd("ColorScheme", {
   group = augroup,
   callback = apply_vscode_dark_highlights,
+})
+
+-- ============================================================================
+-- STATUSLINE (Nerd Font icons; needs a patched font, e.g. JetBrainsMono Nerd Font)
+-- ============================================================================
+
+local stl_modes = {
+  n = { "NORMAL", "StlModeNormal" },
+  no = { "O-PEND", "StlModeNormal" },
+  i = { "INSERT", "StlModeInsert" },
+  ic = { "INSERT", "StlModeInsert" },
+  v = { "VISUAL", "StlModeVisual" },
+  V = { "V-LINE", "StlModeVisual" },
+  ["\22"] = { "V-BLOCK", "StlModeVisual" },
+  s = { "SELECT", "StlModeVisual" },
+  S = { "S-LINE", "StlModeVisual" },
+  ["\19"] = { "S-BLOCK", "StlModeVisual" },
+  R = { "REPLACE", "StlModeReplace" },
+  c = { "COMMAND", "StlModeCommand" },
+  t = { "TERMINAL", "StlModeTerminal" },
+  nt = { "N-TERM", "StlModeTerminal" },
+}
+
+local stl_branch_cache = {}
+
+local function stl_git_branch(buf)
+  local name = vim.api.nvim_buf_get_name(buf)
+  local dir = (name ~= "" and vim.bo[buf].buftype == "") and vim.fs.dirname(name) or vim.fn.getcwd()
+  local cached = stl_branch_cache[dir]
+  if cached and (vim.uv.now() - cached.t) < 5000 then
+    return cached.branch
+  end
+
+  local branch = ""
+  local git = vim.fs.find(".git", { path = dir, upward = true })[1]
+  if git then
+    local head_path = git .. "/HEAD"
+    if vim.fn.isdirectory(git) == 0 then
+      -- worktree: .git is a file pointing at the real gitdir
+      local f = io.open(git, "r")
+      local line = f and f:read("*l") or ""
+      if f then f:close() end
+      local gitdir = line:match("^gitdir:%s*(.+)$")
+      if gitdir then
+        if not gitdir:match("^/") then gitdir = vim.fs.dirname(git) .. "/" .. gitdir end
+        head_path = gitdir .. "/HEAD"
+      end
+    end
+    local f = io.open(head_path, "r")
+    if f then
+      local head = f:read("*l") or ""
+      f:close()
+      branch = head:match("ref: refs/heads/(.+)$") or head:sub(1, 7)
+    end
+  end
+
+  stl_branch_cache[dir] = { branch = branch, t = vim.uv.now() }
+  return branch
+end
+
+local function stl_escape(text)
+  return (tostring(text):gsub("%%", "%%%%"))
+end
+
+function _G.ExocortexStatusLine()
+  local win = vim.g.statusline_winid or vim.api.nvim_get_current_win()
+  if not vim.api.nvim_win_is_valid(win) then return "" end
+  local buf = vim.api.nvim_win_get_buf(win)
+  local active = win == vim.api.nvim_get_current_win()
+  local bo = vim.bo[buf]
+  local ft = bo.filetype
+
+  if ft == "NvimTree" then
+    return "%#StlSection#  󰙅 Explorer %*"
+  end
+
+  local name = vim.api.nvim_buf_get_name(buf)
+  local tail = name ~= "" and vim.fn.fnamemodify(name, ":t") or "[No Name]"
+  local rel = name ~= "" and vim.fn.fnamemodify(name, ":~:.") or "[No Name]"
+
+  local ok_icons, devicons = pcall(require, "nvim-web-devicons")
+  local icon = ""
+  if bo.buftype == "terminal" then
+    icon = ""
+    rel = "terminal"
+  elseif ok_icons then
+    icon = devicons.get_icon(tail, vim.fn.fnamemodify(tail, ":e"), { default = true }) or ""
+  end
+
+  local parts = {}
+
+  if active then
+    local m = stl_modes[vim.api.nvim_get_mode().mode] or stl_modes[vim.api.nvim_get_mode().mode:sub(1, 1)] or { "NORMAL", "StlModeNormal" }
+    table.insert(parts, "%#" .. m[2] .. "#  " .. m[1] .. " ")
+    local branch = stl_git_branch(buf)
+    if branch ~= "" then
+      table.insert(parts, "%#StlBranch#  " .. stl_escape(branch) .. " ")
+    end
+  end
+
+  table.insert(parts, "%* " .. icon .. " " .. stl_escape(rel))
+  if bo.modified then table.insert(parts, " ●") end
+  if bo.readonly or not bo.modifiable then table.insert(parts, " ") end
+
+  table.insert(parts, "%=")
+
+  if active then
+    local counts = vim.diagnostic.count(buf)
+    local sev = vim.diagnostic.severity
+    for _, d in ipairs({
+      { sev.ERROR, " ", "StlDiagError" },
+      { sev.WARN, " ", "StlDiagWarn" },
+      { sev.INFO, " ", "StlDiagInfo" },
+      { sev.HINT, "󰌵 ", "StlDiagHint" },
+    }) do
+      if (counts[d[1]] or 0) > 0 then
+        table.insert(parts, "%#" .. d[3] .. "#" .. d[2] .. counts[d[1]] .. " %*")
+      end
+    end
+
+    local clients = vim.lsp.get_clients({ bufnr = buf })
+    if #clients > 0 then
+      table.insert(parts, "  " .. stl_escape(clients[1].name) .. " ")
+    end
+  end
+
+  if ft ~= "" then
+    table.insert(parts, " " .. stl_escape(ft) .. " ")
+  end
+
+  if active then
+    table.insert(parts, "%#StlSection# %l:%c  %P %*")
+  else
+    table.insert(parts, " %l:%c ")
+  end
+
+  return table.concat(parts, "")
+end
+
+vim.o.statusline = "%{%v:lua.ExocortexStatusLine()%}"
+vim.o.showmode = false
+
+vim.api.nvim_create_autocmd({ "ModeChanged", "DiagnosticChanged", "LspAttach", "LspDetach" }, {
+  group = augroup,
+  callback = function()
+    vim.cmd("redrawstatus")
+  end,
 })
 
 local active_window_border_keys = {
@@ -789,6 +951,23 @@ require("nvim-tree").setup({
     adaptive_size = true,
   },
   renderer = {
+    root_folder_label = ":~:s?$?/..?",
+    highlight_git = "name",
+    indent_markers = { enable = true },
+    icons = {
+      git_placement = "after",
+      glyphs = {
+        git = {
+          unstaged = "",
+          staged = "",
+          unmerged = "",
+          renamed = "➜",
+          untracked = "",
+          deleted = "",
+          ignored = "◌",
+        },
+      },
+    },
     hidden_display = function(hidden_stats)
       if hidden_stats and hidden_stats.limited_dir then
         return "(showing first 25 entries; more omitted)"
@@ -1669,6 +1848,14 @@ local function render_editor_tabs(win, current_buf)
 
     name = name:gsub("%%", "%%%%")
 
+    local ok_icons, devicons = pcall(require, "nvim-web-devicons")
+    if ok_icons then
+      local icon = devicons.get_icon(name, vim.fn.fnamemodify(name, ":e"), { default = true })
+      if icon then
+        name = icon .. " " .. name
+      end
+    end
+
     local modified = vim.bo[buf].modified
     if modified then
       name = "UNSAVED " .. name
@@ -1701,7 +1888,7 @@ render_window_header = function(win)
   end
 
   if bo.filetype == "NvimTree" then
-    vim.wo[win].winbar = "  explorer  "
+    vim.wo[win].winbar = "  󰙅 explorer  "
     return
   end
 
@@ -2032,6 +2219,10 @@ local function cycle_editor_tab(delta)
     local tabs = window_tab_list(win)
 
     if #tabs < 2 then
+      -- No winbar tabs to cycle: fall back to Neovim tab pages (e.g. :tabnew)
+      if #vim.api.nvim_list_tabpages() > 1 then
+        vim.cmd(delta > 0 and "tabnext" or "tabprevious")
+      end
       return
     end
 
@@ -2064,7 +2255,10 @@ end, {
 })
 
 for _, lhs in ipairs(ctrl_tab_lhses()) do
-  vim.keymap.set("n", lhs, function()
+  vim.keymap.set({ "n", "i", "t", "x" }, lhs, function()
+    if vim.api.nvim_get_mode().mode:sub(1, 1) == "i" then
+      vim.cmd("stopinsert")
+    end
     cycle_editor_tab(1)
   end, {
     silent = true,
@@ -2073,7 +2267,10 @@ for _, lhs in ipairs(ctrl_tab_lhses()) do
 end
 
 for _, lhs in ipairs(ctrl_shift_tab_lhses()) do
-  vim.keymap.set("n", lhs, function()
+  vim.keymap.set({ "n", "i", "t", "x" }, lhs, function()
+    if vim.api.nvim_get_mode().mode:sub(1, 1) == "i" then
+      vim.cmd("stopinsert")
+    end
     cycle_editor_tab(-1)
   end, {
     silent = true,
@@ -2585,7 +2782,7 @@ local function render_terminal_tabs()
       :gsub("[\r\n]", " ")
     local highlight = index == terminal_state.current and "%#TabLineSel#" or "%#TabLine#"
 
-    table.insert(parts, string.format("%s %d: %s ", highlight, index, label))
+    table.insert(parts, string.format("%s  %d: %s ", highlight, index, label))
   end
 
   table.insert(parts, "%#WinBar#")
@@ -2831,7 +3028,23 @@ close_current_terminal = function()
     terminal_state.current = nil
 
     if terminal_state.win and vim.api.nvim_win_is_valid(terminal_state.win) then
-      vim.api.nvim_win_hide(terminal_state.win)
+      local normal_wins = vim.tbl_filter(function(w)
+        return vim.api.nvim_win_get_config(w).relative == ""
+      end, vim.api.nvim_tabpage_list_wins(vim.api.nvim_win_get_tabpage(terminal_state.win)))
+
+      if #normal_wins > 1 then
+        vim.api.nvim_win_hide(terminal_state.win)
+      else
+        -- The terminal is the only window left: reuse it for an empty buffer
+        -- instead of failing with E444 (cannot close last window).
+        local win = terminal_state.win
+        vim.api.nvim_win_call(win, function()
+          vim.cmd("enew")
+        end)
+        vim.wo[win].winfixheight = false
+        vim.wo[win].signcolumn = "yes"
+        vim.wo[win].winbar = ""
+      end
       terminal_state.win = nil
     end
   else

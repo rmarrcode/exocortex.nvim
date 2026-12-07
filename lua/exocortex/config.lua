@@ -1,5 +1,6 @@
 return {
-  OBSIDIAN_DIR = "/home/rmarr/.local/share/nvim/obs",
+  -- macOS: the Obsidian vault; Linux (remote box): the old local mirror
+  OBSIDIAN_DIR = vim.fn.has("mac") == 1 and "~/Documents/exocortex" or "/home/rmarr/.local/share/nvim/obs",
   graph = {
     obsidian_session = "obsidian",
   },
