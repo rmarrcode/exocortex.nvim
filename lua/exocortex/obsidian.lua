@@ -24,9 +24,24 @@ function M.session_id()
   return (cfg.graph and cfg.graph.obsidian_session) or "obsidian"
 end
 
+-- Short id of the repo a chat belongs to. Every repo starts with a "default"
+-- session and node ids n1, n2, ..., so without it notes from different repos
+-- would overwrite each other. Matches the sha256 used for exocortex's data files.
+local active_repo
+
+local function repo_tag()
+  if active_repo then
+    return active_repo
+  end
+  if state.root_dir then
+    return vim.fn.sha256(state.root_dir):sub(1, 8)
+  end
+  return "norepo"
+end
+
 local function note_key(node)
   local session = node.session_id or state.current_session or "default"
-  return string.format("exocortex-%s-%s", session, node.id)
+  return string.format("exocortex-%s-%s-%s", repo_tag(), session, node.id)
 end
 
 local function display_label(node)
@@ -74,6 +89,8 @@ local function build_markdown(node, nodes)
   add("---")
   add("exocortex_id: " .. node.id)
   add("session: " .. session)
+  add("repo: " .. repo_tag())
+  if state.root_dir and not active_repo then add("repo_path: " .. state.root_dir) end
   add("agent: " .. state.format_agent(node.agent, node.model))
   add("status: " .. (node.status or "?"))
   add("created: " .. os.date("%Y-%m-%d %H:%M:%S", node.created or os.time()))
@@ -111,7 +128,7 @@ local function build_markdown(node, nodes)
   return lines
 end
 
-local function write_node(node, nodes)
+local function write_node_in_repo(node, nodes)
   if not is_chat(node) then
     return true
   end
@@ -136,6 +153,17 @@ local function write_node(node, nodes)
   end
 
   return true
+end
+
+-- repo: tag of the repo the node came from (backfill); nil = current repo.
+local function write_node(node, nodes, repo)
+  active_repo = repo
+  local call_ok, ok, err = pcall(write_node_in_repo, node, nodes)
+  active_repo = nil
+  if not call_ok then
+    return false, tostring(ok)
+  end
+  return ok, err
 end
 
 function M.save_node(node)
@@ -183,12 +211,16 @@ function M.backfill()
       local raw = fh and fh:read("*a") or nil
       if fh then fh:close() end
 
+      -- Data lives at <sha256(repo)>.json or <sha256(repo)>/<session>.json
+      local rel = file:sub(#data_root() + 2)
+      local repo = rel:match("^(%x+)"):sub(1, 8)
+
       local ok, data = pcall(vim.json.decode, raw or "")
       local nodes = ok and type(data) == "table" and type(data.nodes) == "table" and data.nodes or nil
       if nodes then
         for _, node in pairs(nodes) do
           if is_chat(node) then
-            local write_ok, err = write_node(node, nodes)
+            local write_ok, err = write_node(node, nodes, repo)
             if not write_ok then
               return nil, err
             end

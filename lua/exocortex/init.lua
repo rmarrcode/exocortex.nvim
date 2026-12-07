@@ -271,6 +271,12 @@ local function fail_node(node, err, response)
   save_node(node)
   render_if_current(node)
 
+  -- Failed chats still go to Obsidian so no conversation is lost.
+  local call_ok, save_ok, obsidian_err = pcall(obsidian.on_done, node)
+  if not call_ok or not save_ok then
+    vim.notify("exocortex: Obsidian save failed: " .. tostring(call_ok and obsidian_err or save_ok), vim.log.levels.WARN)
+  end
+
   if graph.flash_code_win then
     graph.flash_code_win("exocortex: " .. node.id .. " failed")
   end
@@ -531,26 +537,21 @@ end
 -- split back out by each adapter's cmd() function.
 local AGENT_MODELS = {
   claude = {
-    { id = nil,                label = "Default (recommended)  Sonnet 5 · Best combination of speed and intelligence" },
-    { id = "claude-sonnet-5",  label = "Sonnet                Sonnet 5 · Best combination of speed and intelligence" },
-    { id = "claude-opus-5",    label = "Opus                  Opus 5 · Complex agentic coding and enterprise work" },
-    { id = "claude-haiku-4-5", label = "Haiku                 Haiku 4.5 · Fastest for quick answers" },
+    { id = nil,                 label = "Default (recommended)  Use Claude Code's default model" },
+    { id = "claude-fable-5-2",  label = "Fable                 Fable 5.2 · Most capable, for the hardest long-horizon work" },
+    { id = "claude-opus-5-5",   label = "Opus                  Opus 5.5 · Complex agentic coding and enterprise work" },
+    { id = "claude-sonnet-5-5", label = "Sonnet                Sonnet 5.5 · Best combination of speed and intelligence" },
+    { id = "claude-haiku-5-5",  label = "Haiku                 Haiku 5.5 · Fastest for quick answers" },
   },
   codex = {
-    { id = "gpt-5.6-sol",   label = "gpt-5.6-sol (default)  Flagship model for complex reasoning and coding" },
-    { id = "gpt-5.6-terra", label = "gpt-5.6-terra          Balances intelligence and cost" },
-    { id = "gpt-5.6-luna",  label = "gpt-5.6-luna           Cost-sensitive, high-volume workloads" },
-    { id = "gpt-5.5-sol",   label = "gpt-5.5-sol            Previous flagship model for complex reasoning and coding" },
-    { id = "gpt-5.5-terra", label = "gpt-5.5-terra          Previous balanced model" },
-    { id = "gpt-5.5-luna",  label = "gpt-5.5-luna           Previous cost-sensitive model" },
-    { id = "gpt-5.4-sol",   label = "gpt-5.4-sol            Older flagship model for complex reasoning and coding" },
-    { id = "gpt-5.4-terra", label = "gpt-5.4-terra          Older balanced model" },
-    { id = "gpt-5.4-luna",  label = "gpt-5.4-luna           Older cost-sensitive model" },
+    { id = "gpt-6.1-sol",   label = "gpt-6.1-sol (default)  Flagship model for complex reasoning and coding" },
+    { id = "gpt-5.6-terra", label = "gpt-5.6-terra          Balanced model for straightforward work" },
+    { id = "gpt-6-luna",    label = "gpt-6-luna             Fast and affordable model for easier tasks" },
   },
   antigravity = {
-    { id = "gpt-5.6-sol",   label = "gpt-5.6-sol (default)  Flagship model for complex reasoning and coding" },
-    { id = "gpt-5.6-terra", label = "gpt-5.6-terra          Balances intelligence and cost" },
-    { id = "gpt-5.6-luna",  label = "gpt-5.6-luna           Cost-sensitive, high-volume workloads" },
+    { id = "gpt-6.1-sol",   label = "gpt-6.1-sol (default)  Flagship model for complex reasoning and coding" },
+    { id = "gpt-5.6-terra", label = "gpt-5.6-terra          Balanced model for straightforward work" },
+    { id = "gpt-6-luna",    label = "gpt-6-luna             Fast and affordable model for easier tasks" },
   },
   aider = {
     { id = nil,                label = "(default)" },
