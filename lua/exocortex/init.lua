@@ -532,31 +532,23 @@ local function session_agent_choices()
   }
 end
 
--- Model lists match what each CLI shows in its own interactive picker.
+-- Prefer each CLI's default model unless its own model catalog can be queried.
 -- Effort levels are encoded into the model string as "model|effort" and
 -- split back out by each adapter's cmd() function.
 local AGENT_MODELS = {
   claude = {
-    { id = nil,                 label = "Default (recommended)  Use Claude Code's default model" },
-    { id = "claude-fable-5-2",  label = "Fable                 Fable 5.2 · Most capable, for the hardest long-horizon work" },
-    { id = "claude-opus-5-5",   label = "Opus                  Opus 5.5 · Complex agentic coding and enterprise work" },
-    { id = "claude-sonnet-5-5", label = "Sonnet                Sonnet 5.5 · Best combination of speed and intelligence" },
-    { id = "claude-haiku-5-5",  label = "Haiku                 Haiku 5.5 · Fastest for quick answers" },
+    { id = nil, label = "Default (recommended)  Use Claude Code's configured model" },
+    -- Claude Code resolves these aliases to the newest model in each family,
+    -- so the list stays current without hard-coding versioned model ids.
+    { id = "fable",  label = "Fable                  Latest Fable · Most capable, for the hardest long-horizon work" },
+    { id = "opus",   label = "Opus                   Latest Opus · Complex agentic coding" },
+    { id = "sonnet", label = "Sonnet                 Latest Sonnet · Best combination of speed and intelligence" },
+    { id = "haiku",  label = "Haiku                  Latest Haiku · Fastest for quick answers" },
   },
-  codex = {
-    { id = "gpt-6.1-sol",   label = "gpt-6.1-sol (default)  Flagship model for complex reasoning and coding" },
-    { id = "gpt-5.6-terra", label = "gpt-5.6-terra          Balanced model for straightforward work" },
-    { id = "gpt-6-luna",    label = "gpt-6-luna             Fast and affordable model for easier tasks" },
-  },
-  antigravity = {
-    { id = "gpt-6.1-sol",   label = "gpt-6.1-sol (default)  Flagship model for complex reasoning and coding" },
-    { id = "gpt-5.6-terra", label = "gpt-5.6-terra          Balanced model for straightforward work" },
-    { id = "gpt-6-luna",    label = "gpt-6-luna             Fast and affordable model for easier tasks" },
-  },
+  -- These providers own their model catalogs; don't guess model identifiers.
+  antigravity = { { id = nil, label = "Default (recommended)  Use the provider's configured model" } },
   aider = {
-    { id = nil,                label = "(default)" },
-    { id = "ollama/codellama", label = "codellama (local)" },
-    { id = "ollama/llama3.2",  label = "llama3.2 (local)" },
+    { id = nil, label = "Default (recommended)  Use Aider's configured model" },
   },
 }
 
@@ -571,7 +563,27 @@ local AGENT_EFFORTS = {
   },
 }
 
-local CUSTOM_LABEL = "other (type model id)..."
+local function codex_model_choices()
+  -- Codex's catalog is filtered for the current CLI and account. In particular,
+  -- its `list` visibility excludes models this installation cannot select.
+  local output = vim.fn.system({ "codex", "debug", "models" })
+  if vim.v.shell_error ~= 0 then
+    return { { id = nil, label = "Default (recommended)  Use Codex's configured model" } }
+  end
+
+  local ok, catalog = pcall(vim.json.decode, output)
+  if not ok or type(catalog) ~= "table" or type(catalog.models) ~= "table" then
+    return { { id = nil, label = "Default (recommended)  Use Codex's configured model" } }
+  end
+
+  local choices = { { id = nil, label = "Default (recommended)  Use Codex's configured model" } }
+  for _, model in ipairs(catalog.models) do
+    if model.visibility == "list" and type(model.slug) == "string" and model.slug ~= "" then
+      table.insert(choices, { id = model.slug, label = model.display_name or model.slug })
+    end
+  end
+  return choices
+end
 
 local function claude_installed()
   return vim.fn.executable("claude") == 1
@@ -586,26 +598,14 @@ unavailable_agent_message = function()
 end
 
 local function prompt_for_session_model(agent_name, on_choice)
-  local options = AGENT_MODELS[agent_name] or {}
-  local items = vim.list_extend({ unpack(options) }, { { id = nil, label = CUSTOM_LABEL } })
+  local options = agent_name == "codex" and codex_model_choices() or (AGENT_MODELS[agent_name] or {})
+  local items = { unpack(options) }
 
   vim.ui.select(items, {
     prompt = "exocortex: model for " .. agent_name,
     format_item = function(m) return m.label end,
   }, function(model_choice)
     if model_choice == nil then return end
-
-    if model_choice.label == CUSTOM_LABEL then
-      vim.ui.input({
-        prompt = "exocortex model id > ",
-        default = state.session_model() or M.config.model or "",
-      }, function(input)
-        if input == nil then return end
-        local m = vim.trim(input)
-        on_choice(m ~= "" and m or nil)
-      end)
-      return
-    end
 
     local efforts = AGENT_EFFORTS[agent_name]
     if efforts and model_choice.id ~= nil then

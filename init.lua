@@ -2240,20 +2240,6 @@ local function cycle_editor_tab(delta)
   end)
 end
 
-vim.keymap.set("n", "<Tab>", function()
-  cycle_editor_tab(1)
-end, {
-  silent = true,
-  desc = "Next editor tab",
-})
-
-vim.keymap.set("n", "<S-Tab>", function()
-  cycle_editor_tab(-1)
-end, {
-  silent = true,
-  desc = "Previous editor tab",
-})
-
 for _, lhs in ipairs(ctrl_tab_lhses()) do
   vim.keymap.set({ "n", "i", "t", "x" }, lhs, function()
     if vim.api.nvim_get_mode().mode:sub(1, 1) == "i" then
@@ -5559,7 +5545,8 @@ _G.exocortex_project_debug_config_overrides = {
 local function read_exocortex_config()
   local buffer_path = vim.fn.expand("%:p")
   local start_path = buffer_path ~= "" and vim.fn.fnamemodify(buffer_path, ":h") or vim.fn.getcwd()
-  local path = vim.fs.find("exocortex.config", {
+  -- Nearest directory wins; within one directory debug.exocortex is preferred.
+  local path = vim.fs.find({ "debug.exocortex", "exocortex.config" }, {
     upward = true,
     path = start_path,
   })[1]
@@ -5608,15 +5595,18 @@ local function resolve_config_path(base, p)
   return vim.fn.fnamemodify(base .. "/" .. p, ":p"):gsub("/$", "")
 end
 
--- Launch debugpy straight from explicit [debug] keys in exocortex.config
--- (python/cwd/program/args) instead of parsing a shell script.
+-- Launch debugpy straight from explicit [debug] keys in debug.exocortex or
+-- exocortex.config (python/cwd/program/module/args/env/mlflow) instead of
+-- parsing a shell script. `module` runs like `python -m`, which files with
+-- relative imports need; its source is looked up relative to the config file.
 local function run_training_debug_explicit(cfg)
   local d = cfg.debug or {}
   local base = cfg._dir
 
   local cwd = d.cwd and resolve_config_path(base, d.cwd) or base
   local python = d.python and resolve_config_path(base, d.python) or vim.fn.exepath("python3")
-  local program = resolve_config_path(cwd, d.program or "train.py")
+  local program = d.module and resolve_config_path(base, (d.module:gsub("%.", "/")) .. ".py")
+    or resolve_config_path(cwd, d.program or "train.py")
   local args = d.args and parse_shell_words(d.args) or {}
   local env = d.env and _G.parse_exocortex_debug_env(d.env) or nil
   local name = d.name or "Training run"
@@ -5635,7 +5625,10 @@ local function run_training_debug_explicit(cfg)
     return
   end
 
-  ensure_mlflow_ui(cwd, python)
+  vim.fn.mkdir(cwd, "p")
+  if d.mlflow ~= "false" then
+    ensure_mlflow_ui(cwd, python)
+  end
   set_debug_source(program, name)
 
   dap.run({
@@ -5643,7 +5636,8 @@ local function run_training_debug_explicit(cfg)
     request = "launch",
     name = name,
     cwd = cwd,
-    program = program,
+    program = not d.module and program or nil,
+    module = d.module,
     args = args,
     env = env,
     pythonPath = python,
@@ -6582,7 +6576,7 @@ debug_keymaps.set("n", debug_keys.start_continue, function()
     return
   end
 
-  if cfg._dir and (d.python or d.cwd or d.program or d.args) then
+  if cfg._dir and (d.python or d.cwd or d.program or d.module or d.args) then
     run_training_debug_explicit(cfg)
     return
   end

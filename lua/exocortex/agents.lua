@@ -169,16 +169,22 @@ local function normalize_codex_model(model)
   local model_id = model:match("^([^|]+)")
   model_id = model_id:gsub("^codex/", "")
 
-  local aliases = {
-    ["gpt-5.5-sol"] = "gpt-5.5",
-    ["gpt-5.5-terra"] = "gpt-5.6-terra",
-    ["gpt-5.5-luna"] = "gpt-5.6-luna",
-    ["gpt-5.4-sol"] = "gpt-5.6-sol",
-    ["gpt-5.4-terra"] = "gpt-5.6-terra",
-    ["gpt-5.4-luna"] = "gpt-5.6-luna",
-  }
-
-  return aliases[model_id] or model_id
+  -- Session state can outlive a Codex CLI update. Ignore stale selections so
+  -- old sessions fall back to the currently configured Codex default.
+  local output = vim.fn.system({ "codex", "debug", "models" })
+  if vim.v.shell_error ~= 0 then
+    return nil
+  end
+  local ok, catalog = pcall(vim.json.decode, output)
+  if not ok or type(catalog) ~= "table" or type(catalog.models) ~= "table" then
+    return nil
+  end
+  for _, entry in ipairs(catalog.models) do
+    if entry.visibility == "list" and entry.slug == model_id then
+      return model_id
+    end
+  end
+  return nil
 end
 
 M.adapters = {
@@ -294,12 +300,10 @@ M.adapters = {
     end,
   },
 
-  -- Local LLMs via aider (supports ollama, lm-studio, llama.cpp, etc.).
-  -- Set adapters.aider.model in setup() to pick the backend, e.g.
-  -- "ollama/codellama" or "ollama/llama3.2" or "lm_studio/my-model".
+  -- Leave model selection to Aider's own configuration.
   aider = {
     exe = "aider",
-    model = "ollama/codellama",
+    model = nil,
     cmd = function(prompt, model)
       local args = {
         "aider",

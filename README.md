@@ -138,6 +138,8 @@ When the debugger stops on an exception, the stopped-line marker and debug hint 
 
 To run the configured training debug target, use operation `keys.debug.run_training`. It is currently set to `<leader>dr`.
 
+`keys.debug.start_continue` launches from the `[debug]` section of the nearest `debug.exocortex` (or `exocortex.config`) above the current file. Supported launch keys are `name`, `python`, `cwd`, `program` or `module` (run like `python -m`), `args`, `env` (`KEY=value` pairs), and `mlflow` (`false` skips the MLflow UI). Relative `python` and `cwd` paths start at the config file; `cwd` is created if missing.
+
 For Docker/debugpy attach, put `request = attach` in the project `exocortex.config` `[debug]` section. Supported keys are `name`, `host`, `port`, `cwd`, `local_root`, `remote_root`, `run`, `attach_delay_ms`, and `log`.
 
 While debug mode is active, cursor navigation in debug panes uses `keys.debug.debug_nav_up`, `keys.debug.debug_nav_down`, `keys.debug.debug_nav_left`, and `keys.debug.debug_nav_right`. They are currently set to `<PageUp>`, `<PageDown>`, `[`, and `]`.

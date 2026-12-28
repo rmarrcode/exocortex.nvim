@@ -6,9 +6,6 @@ M.model = nil
 
 local MODELS = {
   { id = nil, label = "Default (recommended)  Let Copilot choose the best autocomplete model" },
-  { id = "gpt-6.1-sol", label = "gpt-6.1-sol           Strongest general-purpose completion model" },
-  { id = "gpt-5.6-terra", label = "gpt-5.6-terra         Balanced completion model" },
-  { id = "gpt-6-luna", label = "gpt-6-luna            Fast, lower-latency completion model" },
 }
 
 local function current_model()
