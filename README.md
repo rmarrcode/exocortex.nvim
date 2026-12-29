@@ -22,6 +22,8 @@ To open the same file in a right split, use operation `keys.editor.open_same_fil
 
 To move the enclosing function to the top of the current window, use operation `keys.editor.function_to_top`. It is currently set to `f` in normal editor buffers.
 
+To SSH into a cloud instance (e.g. Vast.ai), paste its SSH command into `cloud.ssh` in `lua/exocortex/config.lua`, such as `ssh -p 50983 root@1.2.3.4`, then run `:c` (or `:cloud`). It copies the project, its venv and this config to the instance, starts nvim there, and switches the window to it. A green box marks cloud mode: the file tree, terminals (`<C-t>`), and debugging (`<F5>`) are all on the instance, and edits are saved there, not on your computer. `:cl` (`:CloudLeave`) returns to your computer. The nvim on the instance keeps running, with its terminals, when you leave, close the window, or lose the connection; `:cloud` reconnects to it. `:qa` in cloud mode ends it, which is also how to load config changes there. `:cloud!` only opens a shell. The setting is re-read on every run, so switching instances needs no restart.
+
 To open the AI graph from terminal mode, use operation `keys.editor.terminal_open_graph`. It is currently set to `<C-a>i` and `<C-a><Tab>`.
 
 To open the Copilot settings screen from terminal mode, use operation `keys.editor.terminal_open_copilot`. It is currently set to `<C-a>p`.

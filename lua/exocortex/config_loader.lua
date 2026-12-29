@@ -5,6 +5,9 @@ M.defaults = {
   graph = {
     obsidian_session = "obsidian",
   },
+  cloud = {
+    ssh = "",
+  },
   exocortex = {
     agent = nil,
     model = nil,

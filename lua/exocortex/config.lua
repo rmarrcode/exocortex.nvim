@@ -4,6 +4,11 @@ return {
   graph = {
     obsidian_session = "obsidian",
   },
+  -- `:cloud` opens this in a terminal tab. Paste the SSH command from Vast.ai's
+  -- Connect button; -p, -i, -l and -L are supported.
+  cloud = {
+    ssh = "ssh -p 55549 root@1.208.108.242 -L 8080:localhost:8080",
+  },
   exocortex = {
     agent = nil,
     model = nil,
