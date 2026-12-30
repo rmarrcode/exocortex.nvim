@@ -1,13 +1,13 @@
 local M = {}
 
--- ssh options that take a value and may appear in `cloud.ssh`.
+-- ssh options that take a value and may appear in the [cloud] `ssh` setting.
 local VALUE_FLAGS = { ["-p"] = true, ["-i"] = true, ["-L"] = true, ["-l"] = true }
 
 -- Turn an ssh command as Vast.ai shows it ("ssh -p 50983 root@1.2.3.4") into an
 -- argv list. Returns nil and a message when it isn't one.
 function M.parse(command)
   if type(command) ~= "string" or vim.trim(command) == "" then
-    return nil, "no ssh command set; add cloud.ssh in lua/exocortex/config.lua"
+    return nil, "no ssh command set; add `ssh = ssh -p PORT root@IP` under [cloud]"
   end
 
   local words = vim.split(vim.trim(command), "%s+")
@@ -15,17 +15,20 @@ function M.parse(command)
     table.remove(words, 1)
   end
 
-  local argv, host = { "ssh", "-o", "ServerAliveInterval=30" }, nil
+  -- accept-new: every rented instance is a new host, so don't stop to ask about
+  -- it; a known host whose key changed is still refused.
+  local argv, host = { "ssh", "-o", "ServerAliveInterval=30", "-o", "ConnectTimeout=15",
+    "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR" }, nil
   local i = 1
   while i <= #words do
     local word = words[i]
     if VALUE_FLAGS[word] then
       local value = words[i + 1]
       if not value then
-        return nil, word .. " needs a value in cloud.ssh"
+        return nil, word .. " needs a value in [cloud] ssh"
       end
       if word == "-p" and not (value:match("^%d+$") and tonumber(value) >= 1 and tonumber(value) <= 65535) then
-        return nil, "invalid port in cloud.ssh: " .. value
+        return nil, "invalid port in [cloud] ssh: " .. value
       end
       if word == "-i" then
         value = vim.fn.expand(value)
@@ -33,9 +36,9 @@ function M.parse(command)
       vim.list_extend(argv, { word, value })
       i = i + 2
     elseif word:sub(1, 1) == "-" then
-      return nil, "unsupported option in cloud.ssh: " .. word
+      return nil, "unsupported option in [cloud] ssh: " .. word
     elseif host then
-      return nil, "unexpected text in cloud.ssh: " .. word
+      return nil, "unexpected text in [cloud] ssh: " .. word
     else
       host = word
       i = i + 1
@@ -43,23 +46,22 @@ function M.parse(command)
   end
 
   if not host then
-    return nil, "cloud.ssh has no host, e.g. ssh -p 50983 root@1.2.3.4"
+    return nil, "[cloud] ssh has no host, e.g. ssh -p 50983 root@1.2.3.4"
   end
   table.insert(argv, host)
   return argv
 end
 
--- Reads config.lua from disk each time, so a new instance needs no restart.
-function M.settings()
-  package.loaded["exocortex.config"] = nil
-  local ok, user = pcall(require, "exocortex.config")
-  if not ok then
-    return nil, "could not load lua/exocortex/config.lua: " .. tostring(user)
+-- `cfg` is the project's parsed config.exocortex; its [cloud] section holds
+-- `ssh` and optionally `remote_dir`.
+function M.settings(cfg)
+  if not cfg._path then
+    return nil, "no config.exocortex found; create one in the project root with:\n[cloud]\nssh = ssh -p PORT root@IP"
   end
-  local cloud = type(user) == "table" and user.cloud or {}
+  local cloud = cfg.cloud or {}
   local argv, err = M.parse(cloud.ssh)
   if not argv then
-    return nil, err
+    return nil, err .. " (" .. vim.fn.fnamemodify(cfg._path, ":~") .. ")"
   end
   return { argv = argv, remote_dir = (cloud.remote_dir or "/workspace"):gsub("/+$", "") }
 end

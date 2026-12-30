@@ -244,6 +244,29 @@ lazy.setup({
   { "sindrets/diffview.nvim", lazy = false },
   { "johnseth97/codex.nvim", lazy = false },
   {
+    -- Lean theorem prover: goal window, language server, \\ abbreviations.
+    "Julian/lean.nvim",
+    event = { "BufReadPre *.lean", "BufNewFile *.lean" },
+    init = function()
+      -- The plugin's default mappings would shadow ,x ,s ,v ,dc ,dd and ,dx,
+      -- so only non-clashing ones are defined here.
+      vim.g.lean_config = { mappings = false }
+      vim.api.nvim_create_autocmd("FileType", {
+        group = vim.api.nvim_create_augroup("user-lean", { clear = true }),
+        pattern = "lean",
+        callback = function(args)
+          local function map(lhs, cmd, desc)
+            vim.keymap.set("n", lhs, "<cmd>" .. cmd .. "<CR>", { buffer = args.buf, silent = true, desc = desc })
+          end
+          map("<localleader>i", "LeanInfoviewToggle", "Lean: toggle goal window")
+          map("<localleader>r", "LeanRestartFile", "Lean: restart file")
+          map("<localleader><Tab>", "LeanGotoInfoview", "Lean: jump to goal window")
+          map("<localleader>\\", "LeanAbbreviationsReverseLookup", "Lean: how to type this symbol")
+        end,
+      })
+    end,
+  },
+  {
     "nvim-treesitter/nvim-treesitter",
     branch = "main",
     lazy = false,
@@ -5554,8 +5577,8 @@ _G.exocortex_project_debug_config_overrides = {
 local function read_exocortex_config()
   local buffer_path = vim.fn.expand("%:p")
   local start_path = buffer_path ~= "" and vim.fn.fnamemodify(buffer_path, ":h") or vim.fn.getcwd()
-  -- Nearest directory wins; within one directory debug.exocortex is preferred.
-  local path = vim.fs.find({ "debug.exocortex", "exocortex.config" }, {
+  -- Nearest directory wins; the last two are older names for the same file.
+  local path = vim.fs.find({ "config.exocortex", "debug.exocortex", "exocortex.config" }, {
     upward = true,
     path = start_path,
   })[1]
@@ -5596,7 +5619,7 @@ local function read_exocortex_config()
   return cfg
 end
 
--- Resolve a path from exocortex.config relative to `base` (absolute passes through).
+-- Resolve a path from config.exocortex relative to `base` (absolute passes through).
 local function resolve_config_path(base, p)
   if p:find("^/") then
     return vim.fn.fnamemodify(vim.fn.expand(p), ":p")
@@ -5604,8 +5627,8 @@ local function resolve_config_path(base, p)
   return vim.fn.fnamemodify(base .. "/" .. p, ":p"):gsub("/$", "")
 end
 
--- Launch debugpy straight from explicit [debug] keys in debug.exocortex or
--- exocortex.config (python/cwd/program/module/args/env/mlflow) instead of
+-- Launch debugpy straight from explicit [debug] keys in
+-- config.exocortex (python/cwd/program/module/args/env/mlflow) instead of
 -- parsing a shell script. `module` runs like `python -m`, which files with
 -- relative imports need; its source is looked up relative to the config file.
 local function run_training_debug_explicit(cfg)
@@ -5664,21 +5687,23 @@ end
 -- when the command is typed from the terminal panel.
 function _G.exocortex_cloud_context()
   local cloud = require("exocortex.cloud")
-  local settings, err = cloud.settings()
-  if not settings then
-    vim.notify("Cloud: " .. err, vim.log.levels.ERROR)
-    return
-  end
-
-  local ctx = { cloud = cloud, settings = settings }
+  local ctx, err = { cloud = cloud }, nil
   vim.api.nvim_win_call(find_editor_window() or 0, function()
     local file = vim.bo.buftype == "" and vim.fn.expand("%:p") or ""
     ctx.file = file ~= "" and vim.bo.filetype == "python" and file or nil
     ctx.cfg = read_exocortex_config()
+    ctx.settings, err = cloud.settings(ctx.cfg)
+    if not ctx.settings then
+      return
+    end
     local d = ctx.cfg.debug or {}
     local python = d.python and ctx.cfg._dir and resolve_config_path(ctx.cfg._dir, d.python) or nil
-    ctx.project = cloud.project(file ~= "" and file or vim.fn.getcwd(), python, settings.remote_dir)
+    ctx.project = cloud.project(file ~= "" and file or vim.fn.getcwd(), python, ctx.settings.remote_dir)
   end)
+  if not ctx.settings then
+    vim.notify("Cloud: " .. err, vim.log.levels.ERROR)
+    return
+  end
   return ctx
 end
 
@@ -5694,9 +5719,47 @@ function _G.exocortex_cloud_save(root)
   end
 end
 
+-- Run setup in a terminal tab without taking the cursor out of the editor.
+-- on_done(code, edited): `edited` means files changed here after the copy began.
+function _G.exocortex_cloud_run(command, on_done)
+  local editor, edited = find_editor_window(), false
+  local group = vim.api.nvim_create_augroup("exocortex_cloud_edits", { clear = true })
+  vim.api.nvim_create_autocmd({ "BufModifiedSet", "BufWritePost" }, {
+    group = group,
+    callback = function(ev)
+      edited = edited or vim.bo[ev.buf].buftype == ""
+    end,
+  })
+
+  _G.exocortex_cloud_running = true
+  new_terminal_tab(nil, command, "cloud setup", function(_, code)
+    vim.schedule(function()
+      _G.exocortex_cloud_running = false
+      pcall(vim.api.nvim_del_augroup_by_id, group)
+      on_done(code, edited)
+    end)
+  end)
+  vim.cmd("stopinsert")
+  vim.cmd("normal! G") -- a terminal window follows its output from the last line
+  if editor and vim.api.nvim_win_is_valid(editor) then
+    vim.api.nvim_set_current_win(editor)
+  end
+  vim.notify("Cloud: setting up in the terminal below; you can keep working", vim.log.levels.INFO)
+end
+
+function _G.exocortex_cloud_busy()
+  if _G.exocortex_cloud_running then
+    vim.notify("Cloud: setup is still running; see the cloud setup terminal", vim.log.levels.WARN)
+  end
+  return _G.exocortex_cloud_running
+end
+
 vim.api.nvim_create_user_command("Cloud", function(opts)
   if vim.g.exocortex_cloud then
     vim.notify("Cloud: already on " .. vim.g.exocortex_cloud .. "; :cl returns to your computer", vim.log.levels.INFO)
+    return
+  end
+  if _G.exocortex_cloud_busy() then
     return
   end
   local ctx = _G.exocortex_cloud_context()
@@ -5722,15 +5785,15 @@ vim.api.nvim_create_user_command("Cloud", function(opts)
     ("EXOCORTEX_SIZE=columns=%d lines=%d"):format(vim.o.columns, vim.o.lines),
     "EXOCORTEX_FILE=" .. (ctx.file and ctx.cloud.to_remote(ctx.project, ctx.file) or "") }
   vim.list_extend(command, ctx.cloud.setup_command(ctx.settings, ctx.project, "nvim"))
-  new_terminal_tab(nil, command, "cloud", function(_, code)
-    vim.schedule(function()
-      local sock = code == 0 and (read_file_lines(sock_file) or {})[1]
-      if not sock then
-        vim.notify("Cloud: setup failed; see the cloud terminal", vim.log.levels.ERROR)
-        return
-      end
+  _G.exocortex_cloud_run(command, function(code, edited)
+    local sock = code == 0 and (read_file_lines(sock_file) or {})[1]
+    if not sock then
+      vim.notify("Cloud: setup failed; see the cloud setup terminal", vim.log.levels.ERROR)
+    elseif edited then
+      vim.notify("Cloud: ready, but files changed here meanwhile. Run :c again to copy them and switch", vim.log.levels.WARN)
+    else
       ctx.cloud.connect(ctx.settings, sock)
-    end)
+    end
   end)
 end, {
   bang = true,
@@ -5744,6 +5807,9 @@ vim.api.nvim_create_user_command("CloudDebug", function()
   end
   if dap.session() then
     vim.notify("Cloud: a debug session is already running", vim.log.levels.WARN)
+    return
+  end
+  if _G.exocortex_cloud_busy() then
     return
   end
   local ctx = _G.exocortex_cloud_context()
@@ -5774,7 +5840,7 @@ vim.api.nvim_create_user_command("CloudDebug", function()
     source = ctx.file
     launch = { name = "Current file", cwd = project.root, program = source, args = {} }
   else
-    vim.notify("Cloud: open a Python file or add program/module to debug.exocortex", vim.log.levels.ERROR)
+    vim.notify("Cloud: open a Python file or add program/module to config.exocortex", vim.log.levels.ERROR)
     return
   end
   for _, path in ipairs({ launch.cwd, source }) do
@@ -5786,18 +5852,18 @@ vim.api.nvim_create_user_command("CloudDebug", function()
 
   -- The instance runs what is on disk, so save this project's edits first.
   _G.exocortex_cloud_save(project.root)
-  new_terminal_tab(nil, ctx.cloud.setup_command(ctx.settings, project, "sync"), "cloud sync", function(_, code)
-    vim.schedule(function()
-      if code ~= 0 then
-        vim.notify("Cloud: setup failed; see the cloud sync terminal", vim.log.levels.ERROR)
-        return
-      end
-      vim.cmd("stopinsert")
-      local config = ctx.cloud.launch_config(project, launch)
-      dap.adapters.python_cloud = ctx.cloud.adapter(ctx.settings, project, config.cwd)
-      set_debug_source(source, config.name)
-      dap.run(config)
-    end)
+  _G.exocortex_cloud_run(ctx.cloud.setup_command(ctx.settings, project, "sync"), function(code, edited)
+    if code ~= 0 then
+      vim.notify("Cloud: setup failed; see the cloud setup terminal", vim.log.levels.ERROR)
+      return
+    elseif edited then
+      vim.notify("Cloud: files changed here meanwhile. Run :clouddebug again to debug the new version", vim.log.levels.WARN)
+      return
+    end
+    local config = ctx.cloud.launch_config(project, launch)
+    dap.adapters.python_cloud = ctx.cloud.adapter(ctx.settings, project, config.cwd)
+    set_debug_source(source, config.name)
+    dap.run(config)
   end)
 end, {
   desc = "Copy the project to the cloud instance and debug it there",
